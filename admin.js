@@ -218,7 +218,7 @@
       UI.aviso('Leyendo ' + file.name + '…');
       const leido = await Importar.archivo(file);
       ultimoResumen = await Almacen.importar(leido, file.name);
-      ultimoResumen.avisos = leido.avisos;
+      ultimoResumen.avisos = (leido.avisos || []).concat(ultimoResumen.avisos || []);
       datos = await Almacen.cargar();
       UI.aviso('Excel cargado.', 'ok');
       pintar();

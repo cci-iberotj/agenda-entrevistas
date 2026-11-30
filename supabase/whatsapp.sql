@@ -81,7 +81,7 @@ begin
 
   perform admisiones._kommo_ok(admisiones._kommo('POST', '/api/v2/salesbot/run',
     jsonb_build_array(jsonb_build_object('bot_id', bot, 'entity_id', p_lead, 'entity_type', 2))), 'lanzar bot');
-  que := 'enviado a ' || array_to_string(tels, ', ');
+  que := 'bot lanzado para ' || array_to_string(tels, ', ') || ' (la entrega se ve en el chat de Kommo)';
   update admisiones.citas set d = d || jsonb_build_object('wa_' || p_cual, jsonb_build_object('en', now(), 'que', que)) where id = p_id;
   return que;
 end $$;

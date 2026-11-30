@@ -63,19 +63,33 @@ const Almacen = (() => {
        y se conserva lo de aquí (habilitado, correo que dio el
        prospecto); los que ya no vienen se marcan «fuera»
      · carreras por nombre; coordinadores por nombre: horarios,
-       oficina, liga y foto se conservan. */
+       oficina, liga y foto se conservan.
+     · una licenciatura que YA tiene coordinador lo conserva: lo que
+       se asignó aquí manda sobre el Excel (el Excel trae el nombre
+       completo y con apellidos primero, y aquí se suele abreviar:
+       «Victor Caballero Solano»; antes eso creaba un coordinador
+       duplicado, sin horario, y le pasaba la licenciatura). Si el
+       Excel dice otra persona, sólo se avisa. */
   function fusionar(d, leido, nombreArchivo) {
     const norm = Importar.norm;
-    const resumen = { nuevos: 0, actualizados: 0, fuera: 0, carrerasNuevas: 0, coordinadoresNuevos: 0 };
+    const resumen = { nuevos: 0, actualizados: 0, fuera: 0, carrerasNuevas: 0, coordinadoresNuevos: 0, avisos: [] };
     if (d.origen === 'ejemplo') {
       const ajustes = d.ajustes;
       d = vacio();
       d.ajustes = ajustes;
       resumen.reemplazoEjemplo = true;
     }
+    /* Misma persona si todas las palabras del nombre más corto están en
+       el otro («Victor Caballero Solano» ⊂ «Victor Manuel Caballero Solano»). */
+    const palabras = n => new Set(norm(n).split(' ').filter(p => p.length > 1));
+    const mismaPersona = (a, b) => {
+      const [x, y] = [palabras(a), palabras(b)].sort((p, q) => p.size - q.size);
+      return x.size >= 2 && [...x].every(p => y.has(p));
+    };
     const coPorNombre = nombre => {
       const natural = Agenda.nombreNatural(nombre);
-      let co = d.coordinadores.find(x => norm(x.nombre) === norm(natural));
+      let co = d.coordinadores.find(x => norm(x.nombre) === norm(natural)) ||
+               d.coordinadores.find(x => x.activo !== false && mismaPersona(x.nombre, natural));
       if (!co) {
         co = { id: 'co-' + codigo(5), titulo: '', nombre: natural, correo: '', oficina: '', liga: '', foto: '',
                semana: {}, bloqueos: [], activo: true };
@@ -92,7 +106,12 @@ const Almacen = (() => {
     };
     leido.carreras.forEach(lc => {
       const ca = d.carreras.find(x => norm(x.nombre) === norm(lc.nombre)) || nuevaCarrera(lc.nombre);
-      if (lc.coordinador) ca.coordinador = coPorNombre(lc.coordinador).id;
+      if (!lc.coordinador) return;
+      const actual = d.coordinadores.find(x => x.id === ca.coordinador);
+      if (!actual) { ca.coordinador = coPorNombre(lc.coordinador).id; return; }
+      if (!mismaPersona(actual.nombre, Agenda.nombreNatural(lc.coordinador)))
+        resumen.avisos.push('En el Excel, ' + ca.nombre + ' aparece con ' + Agenda.nombreNatural(lc.coordinador) +
+          '; aquí sigue con ' + actual.nombre + '. Si cambió, cámbialo en «Carreras y coordinadores».');
     });
     const vienen = new Set();
     leido.solicitantes.forEach(n => {

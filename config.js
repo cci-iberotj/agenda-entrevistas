@@ -10,7 +10,7 @@
 
 const CONFIG = {
 
-  version: '1.9',
+  version: '1.10',
 
   /* ── Modo prueba ───────────────────────────────────────
      true  → carga carreras, coordinadores y citas de ejemplo,

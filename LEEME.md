@@ -101,6 +101,26 @@ la rejilla, reiniciar el prototipo).
 - Carrera o coordinador con citas no se borra: se desactiva.
 - No se manda correo: el boleto y el calendario son la confirmación.
 
+## Kommo y WhatsApp
+
+- `supabase/kommo.sql`: cada cita agendada/cambiada/cancelada/con resultado
+  entra a `admisiones.kommo_cola`; el cron `agenda-kommo` (cada minuto) la manda
+  al lead del prospecto en Kommo (mdigitales). Embudo y etapa: Admin → Ajustes.
+- `supabase/whatsapp.sql` (se corre DESPUÉS de kommo.sql; redefine `_kommo` y
+  `_kommo_cita`): al agendar o cambiar lanza el Salesbot de **confirmación**; el
+  cron `agenda-recordatorios` (minuto 5 de cada hora) encola el **recordatorio**
+  N horas antes. Sólo si el prospecto marcó la casilla de WhatsApp.
+- Kommo sólo manda plantillas aprobadas por Meta, y sólo a través de un Salesbot.
+  La API **no crea** bots ni edita plantillas (403 «private API»): eso se hace en
+  la pantalla de Kommo. Plantillas: `entrevista_confirmacion` (19555) y
+  `entrevista_recordatorio` (19557); leen los campos «Entrevista: cuándo /
+  coordinador / lugar o liga» del lead. Los bots NO llevan disparador propio.
+- **Modo prueba** (encendido de fábrica): sólo se manda si TODOS los celulares
+  del contacto en Kommo están en la lista de prueba; esos leads quedan con la
+  etiqueta `prueba-agenda` (la API no borra leads: se borran a mano en Kommo).
+- Lo que pasó con cada aviso queda en la cita (`wa_confirmacion`,
+  `wa_recordatorio`), en la nota del lead y en «Últimos avisos» del Admin.
+
 ## Archivos
 
 | Archivo | Qué es |
