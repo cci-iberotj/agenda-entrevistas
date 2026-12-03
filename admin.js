@@ -202,7 +202,10 @@
       lista.map(s => {
         const [sit, texto, c] = situacion(s);
         const consid = /^a consideraci/i.test(Importar.norm(s.resultado));
-        return '<tr' + (c ? ' data-cita="' + c.id + '"' : ' style="cursor:default"') + '><td><b>' + esc(Agenda.titulo(s.nombre)) + '</b><span class="meta">' + esc(s.matricula) + ' · ' + esc(s.correo || 'sin correo') + '</span></td>' +
+        /* Sin cita también se abre: su ficha deja corregirle datos y agendarle a mano. */
+        return '<tr' + (c ? ' data-cita="' + c.id + '"' : ' data-sol="' + esc(s.matricula) + '" title="Abrir para editar o agendar"') + '><td><b>' + esc(Agenda.titulo(s.nombre)) + '</b>' +
+          (s.manual && Object.keys(s.manual).length ? ' <span class="insignia e-cancelada" title="Tiene datos editados a mano">editado</span>' : '') +
+          '<span class="meta">' + esc(s.matricula) + ' · ' + esc(s.correo || 'sin correo') + '</span></td>' +
           '<td>' + esc(s.licenciatura) + '<span class="meta">' + esc(s.ciclo) + '</span></td>' +
           '<td>' + esc(s.resultado || '—') + (s.observaciones ? '<span class="meta">' + esc(s.observaciones) + '</span>' : '') + '</td>' +
           '<td><span class="insignia ' + (colores[sit] || 'e-cancelada') + '">' + esc(texto) + '</span></td>' +
@@ -672,10 +675,11 @@
 
   /* ── Clics del contenido ───────────────────────────────── */
   $('#principal').addEventListener('click', e => {
-    const t = e.target.closest('[data-avisar-citas],[data-mandar],[data-accesos],[data-habilitar],[data-cita],[data-periodo],[data-ir],[data-nuevo-co],[data-editar-co],[data-nueva-ca],[data-editar-ca],[data-ciclo],[data-sit]');
+    const t = e.target.closest('[data-avisar-citas],[data-mandar],[data-accesos],[data-habilitar],[data-cita],[data-sol],[data-periodo],[data-ir],[data-nuevo-co],[data-editar-co],[data-nueva-ca],[data-editar-ca],[data-ciclo],[data-sit]');
     if (!t) return;
     const d = t.dataset;
     if (d.habilitar) Almacen.habilitar(d.habilitar, !!d.si, QUIEN).then(recargar);
+    else if (d.sol) Interno.fichaSolicitante(d.sol, QUIEN, recargar);
     else if ('ciclo' in d) { ciclo = d.ciclo; pintar(); }
     else if ('sit' in d) { filtroP.situacion = d.sit; pintar(); }
     else if (d.cita) Interno.ficha(d.cita, QUIEN, recargar);

@@ -515,10 +515,101 @@ begin
   return x;
 end $$;
 
+-- ══ EDITAR UN SOLICITANTE A MANO (Admisiones, 3-dic-2026) ════
+-- Antes sólo se podía abrir a quien ya tenía cita: los que faltaban
+-- (la mitad de Medicina) no tenían ficha y no había cómo corregirles
+-- nada. Lo que se edita aquí queda en d.manual y GANA sobre el Excel
+-- al volver a cargarlo; lo que decía el Excel se guarda en d.excel
+-- para poder «volver a lo del Excel» campo por campo.
+create or replace function admisiones._fusion_manual(viejo jsonb, nuevo jsonb) returns jsonb
+language sql immutable as $$
+  select case when coalesce(viejo->'manual', '{}'::jsonb) = '{}'::jsonb then nuevo - 'manual' - 'excel'
+    else nuevo || (viejo->'manual') || jsonb_build_object('manual', viejo->'manual',
+      'excel', (select jsonb_object_agg(k, coalesce(nuevo->k, viejo->'excel'->k, '""'::jsonb))
+                from jsonb_object_keys(viejo->'manual') k)) end
+$$;
+
+create or replace function public.adm_editar_solicitante(p_token text, p_matricula text, p_cambios jsonb,
+                                                         p_volver text[] default '{}') returns jsonb
+language plpgsql security definer set search_path = admisiones, public as $$
+declare x jsonb; m jsonb; ex jsonb; k text; v text;
+  campos text[] := array['nombre', 'correo', 'telefono', 'licenciatura', 'resultado', 'observaciones'];
+begin
+  perform admisiones._admin(p_token);
+  select d into x from admisiones.solicitantes where matricula = p_matricula;
+  if x is null then raise exception 'No encontré esa matrícula.'; end if;
+  m := coalesce(x->'manual', '{}'); ex := coalesce(x->'excel', '{}');
+  -- volver a lo que decía el Excel
+  foreach k in array coalesce(p_volver, '{}') loop
+    if m ? k then
+      x := jsonb_set(x, array[k], coalesce(ex->k, '""'));
+      m := m - k; ex := ex - k;
+    end if;
+  end loop;
+  for k, v in select key, value from jsonb_each_text(coalesce(p_cambios, '{}')) loop
+    if not k = any(campos) then raise exception 'Ese dato no se edita aquí: %', k; end if;
+    v := trim(coalesce(v, ''));
+    if k = 'correo' then v := lower(v); end if;
+    if k = 'telefono' then v := left(v, 30); end if;
+    if k = 'nombre' and v = '' then raise exception 'El nombre no puede quedar vacío.'; end if;
+    if k = 'licenciatura' and not exists (select 1 from admisiones.carreras c
+         where admisiones._norm(c.d->>'nombre') = admisiones._norm(v)) then
+      raise exception 'No hay una licenciatura que se llame «%».', v;
+    end if;
+    if k = 'resultado' and admisiones._norm(v) not in ('aprobado', 'pase directo', 'a consideracion del coordinador', 'no aprobado', 'pendiente') then
+      raise exception 'Resultado no válido: %', v;
+    end if;
+    if v is distinct from coalesce(x->>k, '') then
+      if not ex ? k and not m ? k then ex := ex || jsonb_build_object(k, coalesce(x->k, '""')); end if;
+      m := m || jsonb_build_object(k, v);
+      x := x || jsonb_build_object(k, v);
+    end if;
+  end loop;
+  x := case when m = '{}'::jsonb then x - 'manual' - 'excel' else x || jsonb_build_object('manual', m, 'excel', ex) end;
+  update admisiones.solicitantes set d = x where matricula = p_matricula;
+  return x;
+end $$;
+
+-- Agendar a nombre del prospecto (Admisiones o su coordinador). Como
+-- mover desde dentro: sin la anticipación mínima, sólo que el horario
+-- esté libre y no sea pasado.
+create or replace function public.adm_agendar(p_token text, p_matricula text, p_fecha date, p_hora text,
+                                              p_modalidad text, p_telefono text default '') returns jsonb
+language plpgsql security definer set search_path = admisiones, public as $$
+declare s admisiones.sesiones := admisiones._sesion(p_token); x jsonb; car jsonb; co jsonb; c jsonb; per text;
+begin
+  select d into x from admisiones.solicitantes where matricula = p_matricula;
+  if x is null then raise exception 'No encontré esa matrícula.'; end if;
+  car := admisiones._carrera_de(x);
+  if car is null or coalesce(car->>'coordinador', '') = '' then raise exception 'Su licenciatura no tiene coordinador asignado.'; end if;
+  if s.rol <> 'admin' and car->>'coordinador' <> s.quien then raise exception 'Ese solicitante no es de tus licenciaturas.'; end if;
+  perform pg_advisory_xact_lock(hashtext('adm:m:' || p_matricula));
+  per := admisiones._permiso(x);
+  if per = 'consideracion' then raise exception 'Está «A consideración»: primero dale «Dejar agendar».'; end if;
+  if per = 'fuera' then raise exception 'Ya no viene en el Excel de Admisiones.'; end if;
+  if per <> 'ok' then raise exception 'Su resultado es «%»: si ya cambió, corrígelo arriba y vuelve a intentar.', coalesce(nullif(x->>'resultado', ''), 'sin resultado'); end if;
+  if exists (select 1 from admisiones.citas where matricula = p_matricula and estado = 'agendada' and fecha >= admisiones._hoy())
+    then raise exception 'Ya tiene una cita agendada.'; end if;
+  perform pg_advisory_xact_lock(hashtext('adm:c:' || (car->>'coordinador')));
+  select d into co from admisiones.coordinadores where id = car->>'coordinador';
+  if not admisiones._libre(co, p_fecha, p_hora, p_modalidad, null, true) then raise exception 'OCUPADO'; end if;
+  c := jsonb_build_object(
+    'id', admisiones._codigo(6), 'matricula', p_matricula,
+    'correo', coalesce(x->>'correo', ''),
+    'nombre', initcap(lower(x->>'nombre')),
+    'telefono', left(trim(coalesce(nullif(p_telefono, ''), x->>'telefono', '')), 30),
+    'carrera', car->>'id', 'coordinador', car->>'coordinador',
+    'fecha', p_fecha::text, 'hora', p_hora, 'duracion', (admisiones._aj()->>'duracion')::int,
+    'modalidad', p_modalidad, 'estado', 'agendada', 'resultado', '', 'nota', '',
+    'whatsapp', false, 'creado', now(), 'historial', '[]'::jsonb);
+  return admisiones._guardar_cita(admisiones._anotar(c, 'Agendó a nombre del prospecto',
+                                  case when s.rol = 'admin' then 'Admisiones' else s.nombre end));
+end $$;
+
 -- La fusión con el Excel la calcula el navegador (la misma que en modo local)
 -- y aquí sólo se escribe. Los coordinadores sólo se agregan, nunca se pisan;
--- en solicitantes se respeta lo que se decidió aquí (habilitado) y el correo
--- que dio el prospecto si el Excel no lo trae.
+-- en solicitantes se respeta lo que se decidió aquí (habilitado), el correo
+-- que dio el prospecto si el Excel no lo trae, y lo editado a mano (d.manual).
 create or replace function public.adm_importar(p_token text, p_carreras jsonb, p_coordinadores jsonb,
                                                p_solicitantes jsonb, p_meta jsonb) returns void
 language plpgsql security definer set search_path = admisiones, public as $$
@@ -532,10 +623,11 @@ begin
     on conflict (id) do update set d = excluded.d;
   insert into admisiones.solicitantes (matricula, d)
     select x->>'matricula', x from jsonb_array_elements(p_solicitantes) x
-    on conflict (matricula) do update set d = excluded.d || jsonb_build_object(
+    on conflict (matricula) do update set d = admisiones._fusion_manual(admisiones.solicitantes.d, excluded.d || jsonb_build_object(
       'habilitado', coalesce(admisiones.solicitantes.d->'habilitado', excluded.d->'habilitado', 'false'),
       'habilitadoPor', coalesce(admisiones.solicitantes.d->'habilitadoPor', excluded.d->'habilitadoPor', '""'),
-      'correo', case when coalesce(excluded.d->>'correo', '') = '' then coalesce(admisiones.solicitantes.d->'correo', '""') else excluded.d->'correo' end);
+      'telefono', coalesce(nullif(excluded.d->>'telefono', ''), admisiones.solicitantes.d->>'telefono', ''),
+      'correo', case when coalesce(excluded.d->>'correo', '') = '' then coalesce(admisiones.solicitantes.d->'correo', '""') else excluded.d->'correo' end));
   update admisiones.config set meta = meta || p_meta where id = 1;
 end $$;
 

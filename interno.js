@@ -249,6 +249,138 @@ const Interno = (() => {
     v.querySelector('[data-mover]').onclick = () => mover(c, quien, alCambiar);
   }
 
+  /* ── Ficha de un solicitante SIN cita (Admisiones) ─────────
+     Antes la fila de quien no tenía cita no abría nada: no había
+     cómo corregirle el correo, el resultado o la licenciatura, ni
+     cómo agendarle. Lo editado aquí gana sobre el Excel al volver a
+     cargarlo; «Volver a lo del Excel» lo deshace campo por campo. */
+  const RESULTADOS_EXCEL = ['Aprobado', 'Pase directo', 'A consideración del coordinador', 'No aprobado', 'Pendiente'];
+  const ETIQUETA_CAMPO = { nombre: 'Nombre', correo: 'Correo', telefono: 'Celular', licenciatura: 'Licenciatura',
+                           resultado: 'Resultado del examen', observaciones: 'Observaciones' };
+  async function fichaSolicitante(matricula, quien, alCambiar) {
+    const datos = await Almacen.cargar();
+    const s = datos.solicitantes.find(x => x.matricula === matricula);
+    if (!s) return UI.aviso('Ese solicitante ya no está en la lista.', 'error');
+    const manual = s.manual || {}, excel = s.excel || {};
+    const nota = k => k in manual
+      ? '<em class="editado-a-mano">editado a mano · el Excel dice «' + esc(excel[k] || 'vacío') + '» · ' +
+        '<a href="#" data-volver="' + k + '">volver a lo del Excel</a></em>' : '';
+    const lics = [...new Set(datos.carreras.map(c => c.nombre))].sort((a, b) => a.localeCompare(b, 'es'));
+    if (s.licenciatura && !lics.includes(s.licenciatura)) lics.unshift(s.licenciatura);
+    const ress = RESULTADOS_EXCEL.slice();
+    if (s.resultado && !ress.some(r => norm(r) === norm(s.resultado))) ress.unshift(s.resultado);
+    const car = datos.carreras.find(c => norm(c.nombre) === norm(s.licenciatura));
+    const co = car && datos.coordinadores.find(x => x.id === car.coordinador);
+    const per = Agenda.permiso(s);
+    const v = UI.ventana(Agenda.titulo(s.nombre),
+      '<p class="meta" style="margin-top:0">Matrícula ' + esc(s.matricula) + (s.ciclo ? ' · ' + esc(s.ciclo) : '') +
+        (s.escuela ? ' · ' + esc(s.escuela) : '') + ' · Sin cita' + (co ? ' · Coordina ' + esc(Agenda.nombreCompleto(co)) : '') + '</p>' +
+      '<label class="campo"><span>Nombre ' + nota('nombre') + '</span><input type="text" name="nombre" value="' + esc(s.nombre) + '"></label>' +
+      '<div class="fila-campos">' +
+      '<label class="campo"><span>Correo ' + nota('correo') + '</span><input type="email" name="correo" value="' + esc(s.correo || '') + '"></label>' +
+      '<label class="campo"><span>Celular ' + nota('telefono') + '</span><input type="tel" name="telefono" value="' + esc(s.telefono || '') + '"></label>' +
+      '</div><div class="fila-campos">' +
+      '<label class="campo"><span>Licenciatura ' + nota('licenciatura') + '</span><select name="licenciatura">' +
+        lics.map(l => '<option' + (l === s.licenciatura ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label>' +
+      '<label class="campo"><span>Resultado del examen ' + nota('resultado') + '</span><select name="resultado">' +
+        ress.map(r => '<option' + (norm(r) === norm(s.resultado) ? ' selected' : '') + '>' + esc(r) + '</option>').join('') + '</select></label>' +
+      '</div>' +
+      '<label class="campo"><span>Observaciones ' + nota('observaciones') + '</span><textarea name="observaciones">' + esc(s.observaciones || '') + '</textarea></label>' +
+      '<p class="meta">Lo que cambies aquí se respeta aunque vuelvas a cargar el Excel de Admisiones.</p>' +
+      '<div class="pie">' +
+      '<button class="btn chico" data-agendar' + (per === 'ok' ? '' : ' disabled title="Primero guarda un resultado que le permita agendar"') + '>Agendar entrevista</button>' +
+      '<span style="flex:1"></span><button class="btn fantasma" data-cerrar-ficha>Cerrar</button>' +
+      '<button class="btn primario" data-guardar>Guardar</button></div>', { sinFoco: true });
+
+    const leerCambios = () => {
+      const cambios = {};
+      Object.keys(ETIQUETA_CAMPO).forEach(k => {
+        const el = v.querySelector('[name=' + k + ']');
+        let val = el.value.trim(); if (k === 'correo') val = val.toLowerCase();
+        if (val !== (s[k] || '')) cambios[k] = val;
+      });
+      return cambios;
+    };
+    const guardar = async (volver) => {
+      const cambios = volver ? {} : leerCambios();
+      if (!volver && !Object.keys(cambios).length) return true;
+      if ('nombre' in cambios && !cambios.nombre) { UI.aviso('El nombre no puede quedar vacío.', 'error'); return false; }
+      if (cambios.correo && !/^\S+@\S+\.\S+$/.test(cambios.correo)) { UI.aviso('Ese correo no parece correo.', 'error'); return false; }
+      try { await Almacen.editarSolicitante(s.matricula, cambios, volver || []); return true; }
+      catch (e) { UI.aviso(e.message, 'error'); return false; }
+    };
+    v.querySelectorAll('[data-volver]').forEach(a => a.onclick = async ev => {
+      ev.preventDefault();
+      if (await guardar([a.dataset.volver])) { UI.aviso(ETIQUETA_CAMPO[a.dataset.volver] + ': de vuelta a lo del Excel.', 'ok'); alCambiar && alCambiar(); fichaSolicitante(matricula, quien, alCambiar); }
+    });
+    v.querySelector('[data-cerrar-ficha]').onclick = () => UI.cerrarVentana();
+    v.querySelector('[data-guardar]').onclick = async () => {
+      if (!(await guardar())) return;
+      UI.cerrarVentana(); UI.aviso('Guardado.', 'ok'); alCambiar && alCambiar();
+    };
+    v.querySelector('[data-agendar]').onclick = async () => {
+      if (Object.keys(leerCambios()).length) {
+        if (!(await guardar())) return;
+        alCambiar && alCambiar();
+      }
+      agendarAMano(matricula, quien, alCambiar);
+    };
+  }
+
+  async function agendarAMano(matricula, quien, alCambiar) {
+    const datos = await Almacen.cargar();
+    const s = datos.solicitantes.find(x => x.matricula === matricula);
+    const car = s && datos.carreras.find(c => norm(c.nombre) === norm(s.licenciatura));
+    const co = car && datos.coordinadores.find(x => x.id === car.coordinador);
+    if (!co) return UI.aviso('Su licenciatura no tiene coordinador asignado. Asígnalo en Coordinadores.', 'error');
+    if (Agenda.permiso(s) !== 'ok') return UI.aviso('Con su resultado actual no puede agendar. Corrígelo en su ficha.', 'error');
+    let mod = 'presencial', fecha = null, hora = null;
+    const hay = m => Agenda.proximos(co, datos, { modalidad: m, sinAnticipacion: true, dias: 35 }).some(d => d.espacios.length);
+    if (!hay('presencial') && hay('linea')) mod = 'linea';
+    const sinLiga = Agenda.ligaValida(co.liga) !== 'ok';
+    const v = UI.ventana('Agendar a ' + Agenda.titulo(s.nombre),
+      '<div class="centro" style="margin:0"><div class="selector" data-mods></div></div>' +
+      '<div class="dias" data-dias style="margin-top:0"></div><div class="horas" data-horas></div>' +
+      '<label class="campo"><span>Celular <em>(opcional)</em></span><input type="tel" name="telefono" value="' + esc(s.telefono || '') + '"></label>' +
+      '<p class="meta">Horarios libres de ' + esc(Agenda.nombreCompleto(co)) + ', sin la anticipación mínima que se le pide al prospecto.' +
+      (sinLiga ? ' <b>No tiene liga de reunión capturada, así que no se ofrece en línea.</b>' : '') + '</p>' +
+      '<div class="pie"><button class="btn fantasma" data-volver-ficha>Volver</button><button class="btn primario" data-ok disabled>Agendar aquí</button></div>',
+      { ancha: true, sinFoco: true });
+    function pintar() {
+      v.querySelector('[data-mods]').innerHTML = ['presencial', 'linea'].map(m =>
+        '<button data-mod="' + m + '" class="' + (m === mod ? 'activo' : '') + '">' + ICONO[m] + Agenda.MODALIDADES[m] + '</button>').join('');
+      const dias = Agenda.proximos(co, datos, { modalidad: mod, sinAnticipacion: true, dias: 35 });
+      if (!fecha || !dias.some(d => d.fecha === fecha && d.espacios.length)) {
+        const p = dias.find(d => d.espacios.length); fecha = p ? p.fecha : null; hora = null;
+      }
+      v.querySelector('[data-dias]').innerHTML = dias.map(d => '<button class="dia' + (d.fecha === fecha ? ' activo' : '') +
+        '" data-fecha="' + d.fecha + '"' + (d.espacios.length ? '' : ' disabled') + '><small>' + Agenda.fechaCorta(d.fecha).split(' ')[0] +
+        '</small><b>' + Agenda.aFecha(d.fecha).getDate() + '</b><small>' + Agenda.fechaCorta(d.fecha).split(' ')[2] + '</small></button>').join('');
+      const dia = dias.find(d => d.fecha === fecha);
+      v.querySelector('[data-horas]').innerHTML = dia ? dia.espacios.map(e => '<button class="hora' + (e.hora === hora ? ' activo' : '') +
+        '" data-hora="' + e.hora + '">' + Agenda.horaBonita(e.hora) + '</button>').join('') :
+        '<div class="vacio">No hay horarios libres en esta modalidad' + (mod === 'linea' && sinLiga ? ': falta la liga de reunión del coordinador' : '') +
+        '. Ábrelos en el horario de ' + esc(co.nombre.split(' ')[0]) + '.</div>';
+      v.querySelector('[data-ok]').disabled = !hora;
+    }
+    v.addEventListener('click', async e => {
+      const b = e.target.closest('button');
+      if (!b || b.disabled) return;
+      if (b.dataset.mod) { mod = b.dataset.mod; hora = null; pintar(); }
+      else if (b.dataset.fecha) { fecha = b.dataset.fecha; hora = null; pintar(); }
+      else if (b.dataset.hora) { hora = b.dataset.hora; pintar(); }
+      else if ('volverFicha' in b.dataset) fichaSolicitante(matricula, quien, alCambiar);
+      else if ('ok' in b.dataset) {
+        try {
+          await Almacen.agendar(matricula, fecha, hora, mod, v.querySelector('[name=telefono]').value.trim());
+          UI.cerrarVentana(); UI.aviso('Agendada: ' + Agenda.fechaCorta(fecha) + ', ' + Agenda.horaBonita(hora) + ' — recuerda avisarle.', 'ok');
+          alCambiar && alCambiar();
+        } catch (err) { UI.aviso(err.message === 'OCUPADO' ? 'Ese horario se acaba de ocupar.' : err.message, 'error'); }
+      }
+    });
+    pintar();
+  }
+
   /* ── Mover una cita ────────────────────────────────────────
      Desde dentro no se exige la anticipación: si coordinación
      acuerda con el prospecto verse mañana, se puede. */
@@ -426,7 +558,7 @@ const Interno = (() => {
     return !Almacen.necesitaSesion || !!(s && s.rol === 'admin');
   }
 
-  return { avisarCitas, correoCita, tabla, ficha, mover, modalidad, insignia, resultado, ICONO,
+  return { avisarCitas, correoCita, tabla, ficha, fichaSolicitante, agendarAMano, mover, modalidad, insignia, resultado, ICONO,
            deCarreras, sinCita, porAgendar, aConsideracion, tablaSolicitantes,
            pantallaEntrar, pantallaClaveNueva, cambiarClave, claveNueva };
 })();

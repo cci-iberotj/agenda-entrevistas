@@ -417,3 +417,8 @@ table.tabla { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 /* casilla de WhatsApp en la página del prospecto */
 .casilla-wa { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5px; color: var(--tinta-media); cursor: pointer; }
 .casilla-wa input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--accion); flex: none; }
+
+/* Ficha del solicitante: campo editado a mano (gana sobre el Excel) */
+.editado-a-mano { display: block; font-style: normal; font-size: 12px; color: var(--alerta, #7A5A1B); margin-top: 2px; }
+.editado-a-mano a { color: inherit; text-decoration: underline; }
+tr[data-sol] { cursor: pointer; }

@@ -326,6 +326,37 @@ const Almacen = (() => {
         escribir(d);
         return s;
       },
+      async editarSolicitante(matricula, cambios, volver) {
+        const d = leer();
+        const s = d.solicitantes.find(x => x.matricula === matricula);
+        if (!s) throw new Error('No encontré esa matrícula.');
+        s.manual = s.manual || {}; s.excel = s.excel || {};
+        (volver || []).forEach(k => { if (k in s.manual) { s[k] = s.excel[k] || ''; delete s.manual[k]; delete s.excel[k]; } });
+        Object.entries(cambios || {}).forEach(([k, v]) => {
+          v = String(v || '').trim(); if (k === 'correo') v = v.toLowerCase();
+          if (v === (s[k] || '')) return;
+          if (!(k in s.manual) && !(k in s.excel)) s.excel[k] = s[k] || '';
+          s.manual[k] = v; s[k] = v;
+        });
+        if (!Object.keys(s.manual).length) { delete s.manual; delete s.excel; }
+        escribir(d);
+        return s;
+      },
+      async agendar(matricula, fecha, hora, modalidad, telefono) {
+        const d = leer();
+        const s = d.solicitantes.find(x => x.matricula === matricula);
+        if (!s) throw new Error('No encontré esa matrícula.');
+        const car = carreraDe(d, s);
+        if (!car || !car.coordinador) throw new Error('Su licenciatura no tiene coordinador asignado.');
+        if (Agenda.permiso(s) !== 'ok') throw new Error('Su resultado no le permite agendar todavía.');
+        verificarEspacio(d, car.coordinador, fecha, hora, modalidad, null, true);
+        const c = { id: codigo(), matricula, correo: s.correo || '', nombre: Agenda.titulo(s.nombre), telefono: telefono || s.telefono || '',
+          carrera: car.id, coordinador: car.coordinador, fecha, hora, duracion: d.ajustes.duracion, modalidad,
+          estado: 'agendada', resultado: '', nota: '', creado: new Date().toISOString(), historial: [] };
+        anotar(c, 'Agendó a nombre del prospecto', 'Admisiones');
+        d.citas.push(c); escribir(d);
+        return c;
+      },
       async importar(leido, nombreArchivo) {
         const { d, resumen } = fusionar(leer(), leido, nombreArchivo);
         escribir(d);
@@ -441,6 +472,15 @@ const Almacen = (() => {
       },
       async actualizarCita(id, cambios) { return rpc('adm_actualizar_cita', { p_token: token(), p_id: id, p_cambios: cambios }); },
       async habilitar(matricula, si) { return rpc('adm_habilitar', { p_token: token(), p_matricula: matricula, p_si: !!si }); },
+      /* Editar a mano: lo editado queda en s.manual y gana sobre el Excel;
+         «volver» regresa esos campos a lo que decía el Excel. */
+      async editarSolicitante(matricula, cambios, volver) {
+        return rpc('adm_editar_solicitante', { p_token: token(), p_matricula: matricula, p_cambios: cambios || {}, p_volver: volver || [] });
+      },
+      async agendar(matricula, fecha, hora, modalidad, telefono) {
+        return rpc('adm_agendar', { p_token: token(), p_matricula: matricula, p_fecha: fecha, p_hora: hora,
+                                    p_modalidad: modalidad, p_telefono: telefono || '' });
+      },
 
       /* Kommo (CRM de Sergio): las citas se mandan solas desde la base
          (supabase/kommo.sql); aquí sólo se elige embudo y etapa. */
