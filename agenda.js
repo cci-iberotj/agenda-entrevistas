@@ -214,6 +214,8 @@ const Agenda = (() => {
   function permiso(s) {
     if (!s) return 'no_existe';
     if (s.fuera) return 'fuera';
+    // situación puesta a mano (entrevista fuera de la agenda, proceso cerrado)
+    if (s.situacion && s.situacion.estado) return s.situacion.estado === 'entrevistado' ? 'entrevistado' : 'cerrado';
     const r = String(s.resultado || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
     if (r.startsWith('aprobado') || r.startsWith('pase directo')) return 'ok';
     if (r.startsWith('a consideracion')) return s.habilitado ? 'ok' : 'consideracion';

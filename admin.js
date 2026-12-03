@@ -67,14 +67,17 @@
       const suyos = sol.filter(x => norm(x.licenciatura) === norm(c.nombre));
       const suyas = citas.filter(x => x.carrera === c.id);
       const co = coDe(c);
+      /* entrevistas hechas fuera de la agenda (situación a mano): cuentan igual */
+      const fuera = suyos.filter(x => x.situacion && x.situacion.estado === 'entrevistado' &&
+        !suyas.some(y => y.matricula === x.matricula && y.estado === 'realizada'));
       return {
         c, co, solicitantes: suyos.length,
         faltan: Interno.porAgendar(suyos, datos).length,
-        consid: Interno.aConsideracion(suyos).filter(x => !x.habilitado).length,
+        consid: Interno.aConsideracion(suyos).filter(x => !x.habilitado && !(x.situacion && x.situacion.estado)).length,
         agendadas: suyas.filter(x => x.estado === 'agendada' && x.fecha >= hoy).length,
-        realizadas: suyas.filter(x => x.estado === 'realizada').length,
-        admitidos: suyas.filter(x => x.resultado === 'admitido').length,
-        noAdmitidos: suyas.filter(x => x.resultado === 'no_admitido').length,
+        realizadas: suyas.filter(x => x.estado === 'realizada').length + fuera.length,
+        admitidos: suyas.filter(x => x.resultado === 'admitido').length + fuera.filter(x => x.situacion.resultado === 'admitido').length,
+        noAdmitidos: suyas.filter(x => x.resultado === 'no_admitido').length + fuera.filter(x => x.situacion.resultado === 'no_admitido').length,
         libres: libres7(co),
       };
     });
@@ -140,8 +143,12 @@
     const hoy = Agenda.hoy();
     const c = datos.citas.filter(x => x.matricula === s.matricula && x.estado !== 'cancelada')
       .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora))[0];
+    // lo puesto a mano manda: es lo que pasó fuera de la agenda
+    const m = Interno.situacionManual(s);
+    if (m) return [m[0], m[1], c, m[2]];
     if (c && c.estado === 'agendada' && c.fecha >= hoy) return ['agendada', 'Cita ' + Agenda.fechaCorta(c.fecha) + ' ' + Agenda.horaBonita(c.hora), c];
-    if (c && c.estado === 'realizada') return ['realizada', c.resultado ? Agenda.RESULTADOS[c.resultado] : 'Entrevistado', c];
+    if (c && c.estado === 'realizada') return ['realizada', c.resultado ? Agenda.RESULTADOS[c.resultado] : 'Entrevistado · pendiente de resultado', c,
+      c.resultado === 'admitido' ? 'r-admitido' : c.resultado === 'no_admitido' ? 'r-no_admitido' : 'e-realizada'];
     const p = Agenda.permiso(s);
     if (p === 'ok') return ['faltan', c && c.estado === 'no_asistio' ? 'Faltó; puede reagendar' : 'Sin agendar', c];
     return [p, { consideracion: 'A consideración', pendiente: 'Sin resultado', no_aprobado: 'No aprobado', fuera: 'Ya no está en el Excel' }[p] || p, c];
@@ -173,7 +180,7 @@
       [...new Set(datos.solicitantes.map(x => x.licenciatura))].sort().map(l => '<option' + (filtroP.lic === l ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select>' +
       chipsCiclo() + '</div>' +
       '<div class="chips" id="chips-sit">' + [['', 'Todos'], ['faltan', 'Sin agendar'], ['agendada', 'Con cita'], ['realizada', 'Entrevistados'],
-        ['consideracion', 'A consideración'], ['pendiente', 'Sin resultado'], ['no_aprobado', 'No aprobados']]
+        ['consideracion', 'A consideración'], ['pendiente', 'Sin resultado'], ['no_aprobado', 'No aprobados'], ['cerrado', 'No continúan']]
         .map(([k, t]) => '<button data-sit="' + k + '" class="' + (filtroP.situacion === k ? 'activo' : '') + '">' + t + '</button>').join('') + '</div>' +
       '<div class="tarjeta" id="tabla-p"></div></div>';
     pintarTablaP();
@@ -200,7 +207,7 @@
     $('#tabla-p').innerHTML = !lista.length ? '<div class="vacio"><b>Nadie con estos filtros.</b></div>' :
       '<div class="tabla-caja"><table class="tabla"><thead><tr><th>Solicitante</th><th>Licenciatura</th><th>Examen</th><th>Situación</th><th></th></tr></thead><tbody>' +
       lista.map(s => {
-        const [sit, texto, c] = situacion(s);
+        const [sit, texto, c, clase] = situacion(s);
         const consid = /^a consideraci/i.test(Importar.norm(s.resultado));
         /* Sin cita también se abre: su ficha deja corregirle datos y agendarle a mano. */
         return '<tr' + (c ? ' data-cita="' + c.id + '"' : ' data-sol="' + esc(s.matricula) + '" title="Abrir para editar o agendar"') + '><td><b>' + esc(Agenda.titulo(s.nombre)) + '</b>' +
@@ -208,8 +215,8 @@
           '<span class="meta">' + esc(s.matricula) + ' · ' + esc(s.correo || 'sin correo') + '</span></td>' +
           '<td>' + esc(s.licenciatura) + '<span class="meta">' + esc(s.ciclo) + '</span></td>' +
           '<td>' + esc(s.resultado || '—') + (s.observaciones ? '<span class="meta">' + esc(s.observaciones) + '</span>' : '') + '</td>' +
-          '<td><span class="insignia ' + (colores[sit] || 'e-cancelada') + '">' + esc(texto) + '</span></td>' +
-          '<td style="text-align:right">' + (consid && sit !== 'agendada' && sit !== 'realizada'
+          '<td><span class="insignia ' + (clase || colores[sit] || 'e-cancelada') + '"' + (s.situacion && s.situacion.estado ? ' title="Puesta a mano por ' + esc(s.situacion.por || '') + (s.situacion.nota ? ': ' + esc(s.situacion.nota) : '') + '"' : '') + '>' + esc(texto) + '</span></td>' +
+          '<td style="text-align:right">' + (consid && sit !== 'agendada' && sit !== 'realizada' && sit !== 'cerrado'
             ? '<button class="btn chico' + (s.habilitado ? ' fantasma' : '') + '" data-habilitar="' + esc(s.matricula) + '" data-si="' + (s.habilitado ? '' : '1') + '">' +
               (s.habilitado ? 'Quitar permiso' : 'Dejar agendar') + '</button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table></div>';

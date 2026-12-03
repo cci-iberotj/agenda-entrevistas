@@ -82,6 +82,8 @@
       consideracion: ['Tu coordinador está revisando tu caso', 'Si decide entrevistarte, te avisamos y aquí mismo podrás escoger tu horario.'],
       no_aprobado: ['Por ahora no hay entrevista', 'Para agendarla primero necesitas aprobar el examen. Admisiones te va a contactar para tu segunda oportunidad.'],
       fuera: ['Tu registro no está activo', 'Escríbenos a ' + correoAdm() + ' y lo revisamos contigo.'],
+      entrevistado: ['Tu entrevista ya quedó registrada', 'Admisiones te dará a conocer el resultado. Si tienes alguna duda, escríbenos a ' + correoAdm() + '.'],
+      cerrado: ['Tu proceso lo lleva Admisiones directamente', 'Escríbenos a ' + correoAdm() + ' y lo revisamos contigo.'],
     };
     if (r.permiso !== 'ok') return mostrarAviso(hola, ...(avisos[r.permiso] || avisos.fuera));
     const co = r.carrera && datos.coordinadores.find(c => c.id === r.carrera.coordinador && c.activo);

@@ -87,6 +87,9 @@ create or replace function admisiones._permiso(s jsonb) returns text language sq
   select case
     when s is null then 'no_existe'
     when coalesce((s->>'fuera')::boolean, false) then 'fuera'
+    -- situación puesta a mano por Admisiones o coordinación (ver adm_situacion)
+    when s->'situacion'->>'estado' = 'entrevistado' then 'entrevistado'
+    when coalesce(s->'situacion'->>'estado', '') <> '' then 'cerrado'
     when admisiones._norm(s->>'resultado') like 'aprobado%' or admisiones._norm(s->>'resultado') like 'pase directo%' then 'ok'
     when admisiones._norm(s->>'resultado') like 'a consideracion%' then
       case when coalesce((s->>'habilitado')::boolean, false) then 'ok' else 'consideracion' end
@@ -570,6 +573,42 @@ begin
   return x;
 end $$;
 
+-- SITUACIÓN A MANO: lo que pasó fuera de la plataforma. Una entrevista
+-- agendada por fuera, o un proceso que ya no sigue. Mientras tenga
+-- situación, el prospecto ya no puede agendar desde la página.
+--   entrevistado (+ resultado: pendiente | admitido | no_admitido)
+--   no_continua  · No continúa por decisión de coordinación
+--   declino      · Declinó continuar con el proceso
+--   pospone      · Pospone su ingreso a otro ciclo
+-- p_situacion null o {} la quita y vuelve a la situación automática.
+create or replace function public.adm_situacion(p_token text, p_matricula text, p_situacion jsonb) returns jsonb
+language plpgsql security definer set search_path = admisiones, public as $$
+declare s admisiones.sesiones := admisiones._sesion(p_token); x jsonb; est text; res text;
+begin
+  select d into x from admisiones.solicitantes where matricula = p_matricula;
+  if x is null then raise exception 'No encontré esa matrícula.'; end if;
+  if s.rol <> 'admin' and not exists (select 1 from admisiones.carreras c where c.d->>'coordinador' = s.quien
+       and admisiones._norm(c.d->>'nombre') = admisiones._norm(x->>'licenciatura')) then
+    raise exception 'Ese solicitante no es de tus licenciaturas.';
+  end if;
+  est := coalesce(p_situacion->>'estado', '');
+  if est = '' then
+    x := x - 'situacion';
+  else
+    if est not in ('entrevistado', 'no_continua', 'declino', 'pospone') then raise exception 'Situación no válida: %', est; end if;
+    res := case when est = 'entrevistado' then coalesce(nullif(p_situacion->>'resultado', ''), 'pendiente') else '' end;
+    if res <> '' and res not in ('pendiente', 'admitido', 'no_admitido') then raise exception 'Resultado no válido: %', res; end if;
+    x := x || jsonb_build_object('situacion', jsonb_build_object(
+      'estado', est, 'resultado', res,
+      'fecha', case when est = 'entrevistado' and coalesce(p_situacion->>'fecha', '') ~ '^\d{4}-\d\d-\d\d$' then p_situacion->>'fecha' else '' end,
+      'nota', left(trim(coalesce(p_situacion->>'nota', '')), 1000),
+      'por', case when s.rol = 'admin' then 'Admisiones' else s.nombre end,
+      'cuando', now()));
+  end if;
+  update admisiones.solicitantes set d = x where matricula = p_matricula;
+  return x;
+end $$;
+
 -- Agendar a nombre del prospecto (Admisiones o su coordinador). Como
 -- mover desde dentro: sin la anticipación mínima, sólo que el horario
 -- esté libre y no sea pasado.
@@ -587,6 +626,7 @@ begin
   per := admisiones._permiso(x);
   if per = 'consideracion' then raise exception 'Está «A consideración»: primero dale «Dejar agendar».'; end if;
   if per = 'fuera' then raise exception 'Ya no viene en el Excel de Admisiones.'; end if;
+  if per in ('entrevistado', 'cerrado') then raise exception 'Tiene una situación puesta a mano. Quítala en su ficha para poder agendarle.'; end if;
   if per <> 'ok' then raise exception 'Su resultado es «%»: si ya cambió, corrígelo arriba y vuelve a intentar.', coalesce(nullif(x->>'resultado', ''), 'sin resultado'); end if;
   if exists (select 1 from admisiones.citas where matricula = p_matricula and estado = 'agendada' and fecha >= admisiones._hoy())
     then raise exception 'Ya tiene una cita agendada.'; end if;
@@ -627,6 +667,7 @@ begin
       'habilitado', coalesce(admisiones.solicitantes.d->'habilitado', excluded.d->'habilitado', 'false'),
       'habilitadoPor', coalesce(admisiones.solicitantes.d->'habilitadoPor', excluded.d->'habilitadoPor', '""'),
       'telefono', coalesce(nullif(excluded.d->>'telefono', ''), admisiones.solicitantes.d->>'telefono', ''),
+      'situacion', admisiones.solicitantes.d->'situacion',
       'correo', case when coalesce(excluded.d->>'correo', '') = '' then coalesce(admisiones.solicitantes.d->'correo', '""') else excluded.d->'correo' end));
   update admisiones.config set meta = meta || p_meta where id = 1;
 end $$;

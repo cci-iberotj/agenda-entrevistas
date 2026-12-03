@@ -195,7 +195,11 @@ const Interno = (() => {
       '<div class="pie">' +
       (c.estado !== 'cancelada' ? '<button class="btn peligro chico" data-cancelar>Cancelar cita</button>' : '') +
       '<button class="btn chico" data-mover>' + (c.estado === 'cancelada' ? 'Reagendar' : 'Cambiar horario') + '</button>' +
+      (s.matricula && Almacen.sesion && (Almacen.sesion() || {}).rol === 'admin'
+        ? '<button class="btn fantasma chico" data-sol-ficha title="Corregir sus datos o ponerle una situación a mano">Datos y situación</button>' : '') +
       '<span style="flex:1"></span><button class="btn primario" data-guardar>Guardar</button></div>', { sinFoco: true });
+    const solF = v.querySelector('[data-sol-ficha]');
+    if (solF) solF.onclick = () => fichaSolicitante(c.matricula, quien, alCambiar);
 
     const avF = v.querySelector('[data-avisar-ficha]');
     if (avF) avF.onclick = async () => { await avisar(c, datos); UI.aviso('Se abrió Outlook. Cita marcada como avisada.', 'ok'); alCambiar && alCambiar(); };
@@ -255,6 +259,27 @@ const Interno = (() => {
      cómo agendarle. Lo editado aquí gana sobre el Excel al volver a
      cargarlo; «Volver a lo del Excel» lo deshace campo por campo. */
   const RESULTADOS_EXCEL = ['Aprobado', 'Pase directo', 'A consideración del coordinador', 'No aprobado', 'Pendiente'];
+
+  /* Situación puesta a mano: lo que pasó fuera de la plataforma.
+     Mientras tenga una, el prospecto ya no puede agendar. */
+  const SITUACIONES = {
+    entrevistado: 'Entrevista realizada fuera de la agenda',
+    no_continua:  'No continúa en el proceso (decisión de coordinación)',
+    declino:      'Declinó continuar con el proceso',
+    pospone:      'Pospone su ingreso a otro ciclo',
+  };
+  const RESULTADO_MANUAL = { pendiente: 'Pendiente de resultado', admitido: 'Admitido', no_admitido: 'No admitido' };
+  /* [clave de filtro, texto corto, clase de color] para la tabla */
+  function situacionManual(s) {
+    const x = s && s.situacion;
+    if (!x || !x.estado) return null;
+    if (x.estado === 'entrevistado') {
+      const r = x.resultado || 'pendiente';
+      return ['realizada', r === 'pendiente' ? 'Entrevistado · pendiente de resultado' : RESULTADO_MANUAL[r],
+              r === 'admitido' ? 'r-admitido' : r === 'no_admitido' ? 'r-no_admitido' : 'e-realizada'];
+    }
+    return ['cerrado', { no_continua: 'No continúa (coordinación)', declino: 'Declinó el proceso', pospone: 'Pospone a otro ciclo' }[x.estado] || x.estado, 'e-cancelada'];
+  }
   const ETIQUETA_CAMPO = { nombre: 'Nombre', correo: 'Correo', telefono: 'Celular', licenciatura: 'Licenciatura',
                            resultado: 'Resultado del examen', observaciones: 'Observaciones' };
   async function fichaSolicitante(matricula, quien, alCambiar) {
@@ -272,9 +297,31 @@ const Interno = (() => {
     const car = datos.carreras.find(c => norm(c.nombre) === norm(s.licenciatura));
     const co = car && datos.coordinadores.find(x => x.id === car.coordinador);
     const per = Agenda.permiso(s);
+    const hoy = Agenda.hoy();
+    const suCita = datos.citas.filter(c => c.matricula === s.matricula && c.estado !== 'cancelada')
+      .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora))[0];
+    const sit = s.situacion || {};
     const v = UI.ventana(Agenda.titulo(s.nombre),
       '<p class="meta" style="margin-top:0">Matrícula ' + esc(s.matricula) + (s.ciclo ? ' · ' + esc(s.ciclo) : '') +
-        (s.escuela ? ' · ' + esc(s.escuela) : '') + ' · Sin cita' + (co ? ' · Coordina ' + esc(Agenda.nombreCompleto(co)) : '') + '</p>' +
+        (s.escuela ? ' · ' + esc(s.escuela) : '') + ' · ' +
+        (suCita ? 'Cita ' + esc(Agenda.fechaCorta(suCita.fecha)) + ' (' + esc(Agenda.ESTADOS[suCita.estado] || suCita.estado) + ')' : 'Sin cita en la agenda') +
+        (co ? ' · Coordina ' + esc(Agenda.nombreCompleto(co)) : '') + '</p>' +
+      '<div class="tarjeta situacion-manual">' +
+      '<label class="campo"><span>Situación <em>(para lo que pasó fuera de la agenda)</em></span><select name="sit-estado">' +
+        '<option value="">Automática, según su cita en la agenda</option>' +
+        Object.entries(SITUACIONES).map(([k, t]) => '<option value="' + k + '"' + (sit.estado === k ? ' selected' : '') + '>' + esc(t) + '</option>').join('') +
+      '</select></label>' +
+      '<div class="fila-campos" data-sit-entrevista' + (sit.estado === 'entrevistado' ? '' : ' hidden') + '>' +
+        '<label class="campo"><span>Resultado de la entrevista</span><select name="sit-resultado">' +
+          Object.entries(RESULTADO_MANUAL).map(([k, t]) => '<option value="' + k + '"' + ((sit.resultado || 'pendiente') === k ? ' selected' : '') + '>' + esc(t) + '</option>').join('') +
+        '</select></label>' +
+        '<label class="campo"><span>Fecha de la entrevista <em>(opcional)</em></span><input type="date" name="sit-fecha" value="' + esc(sit.fecha || '') + '" max="' + hoy + '"></label>' +
+      '</div>' +
+      '<label class="campo" data-sit-nota' + (sit.estado ? '' : ' hidden') + '><span>Nota <em>(cómo se acordó, motivo; la ven Admisiones y coordinación)</em></span>' +
+        '<textarea name="sit-nota">' + esc(sit.nota || '') + '</textarea></label>' +
+      (sit.estado ? '<p class="meta">Puesta por ' + esc(sit.por || '—') + (sit.cuando ? ' el ' + new Date(sit.cuando).toLocaleDateString('es-MX', { dateStyle: 'medium' }) : '') +
+        '. Mientras tenga situación, el prospecto ya no puede agendar desde la página.</p>' : '') +
+      '</div>' +
       '<label class="campo"><span>Nombre ' + nota('nombre') + '</span><input type="text" name="nombre" value="' + esc(s.nombre) + '"></label>' +
       '<div class="fila-campos">' +
       '<label class="campo"><span>Correo ' + nota('correo') + '</span><input type="email" name="correo" value="' + esc(s.correo || '') + '"></label>' +
@@ -288,7 +335,9 @@ const Interno = (() => {
       '<label class="campo"><span>Observaciones ' + nota('observaciones') + '</span><textarea name="observaciones">' + esc(s.observaciones || '') + '</textarea></label>' +
       '<p class="meta">Lo que cambies aquí se respeta aunque vuelvas a cargar el Excel de Admisiones.</p>' +
       '<div class="pie">' +
-      '<button class="btn chico" data-agendar' + (per === 'ok' ? '' : ' disabled title="Primero guarda un resultado que le permita agendar"') + '>Agendar entrevista</button>' +
+      '<button class="btn chico" data-agendar' + (per === 'ok' && !(suCita && suCita.estado === 'agendada' && suCita.fecha >= hoy) ? ''
+        : ' disabled title="' + (suCita && suCita.estado === 'agendada' && suCita.fecha >= hoy ? 'Ya tiene una cita agendada'
+          : s.situacion && s.situacion.estado ? 'Tiene una situación puesta a mano; quítala para agendar' : 'Primero guarda un resultado que le permita agendar') + '"') + '>Agendar entrevista</button>' +
       '<span style="flex:1"></span><button class="btn fantasma" data-cerrar-ficha>Cerrar</button>' +
       '<button class="btn primario" data-guardar>Guardar</button></div>', { sinFoco: true });
 
@@ -301,8 +350,28 @@ const Interno = (() => {
       });
       return cambios;
     };
+    const selSit = v.querySelector('[name=sit-estado]');
+    selSit.onchange = () => {
+      v.querySelector('[data-sit-entrevista]').hidden = selSit.value !== 'entrevistado';
+      v.querySelector('[data-sit-nota]').hidden = !selSit.value;
+    };
+    const leerSituacion = () => {
+      const estado = selSit.value;
+      if (!estado) return {};
+      return { estado, resultado: estado === 'entrevistado' ? v.querySelector('[name=sit-resultado]').value : '',
+               fecha: estado === 'entrevistado' ? v.querySelector('[name=sit-fecha]').value : '',
+               nota: v.querySelector('[name=sit-nota]').value.trim() };
+    };
+    const situacionCambio = () => {
+      const a = leerSituacion(), b = s.situacion || {};
+      return ['estado', 'resultado', 'fecha', 'nota'].some(k => (a[k] || '') !== (b[k] || ''));
+    };
     const guardar = async (volver) => {
       const cambios = volver ? {} : leerCambios();
+      if (!volver && situacionCambio()) {
+        try { await Almacen.situacion(s.matricula, leerSituacion()); }
+        catch (e) { UI.aviso(e.message, 'error'); return false; }
+      }
       if (!volver && !Object.keys(cambios).length) return true;
       if ('nombre' in cambios && !cambios.nombre) { UI.aviso('El nombre no puede quedar vacío.', 'error'); return false; }
       if (cambios.correo && !/^\S+@\S+\.\S+$/.test(cambios.correo)) { UI.aviso('Ese correo no parece correo.', 'error'); return false; }
@@ -444,7 +513,7 @@ const Interno = (() => {
   }
   function porAgendar(lista, datos) { return lista.filter(s => Agenda.permiso(s) === 'ok' && sinCita(s, datos)); }
   function aConsideracion(lista) {
-    return lista.filter(s => /^a consideraci/i.test(norm(s.resultado)));
+    return lista.filter(s => /^a consideraci/i.test(norm(s.resultado)) && !(s.situacion && s.situacion.estado));
   }
   function tablaSolicitantes(lista, op = {}) {
     if (!lista.length) return '<div class="vacio"><b>' + (op.vacio || 'Nadie en esta lista.') + '</b></div>';
@@ -558,7 +627,7 @@ const Interno = (() => {
     return !Almacen.necesitaSesion || !!(s && s.rol === 'admin');
   }
 
-  return { avisarCitas, correoCita, tabla, ficha, fichaSolicitante, agendarAMano, mover, modalidad, insignia, resultado, ICONO,
+  return { avisarCitas, correoCita, tabla, ficha, fichaSolicitante, agendarAMano, situacionManual, SITUACIONES, mover, modalidad, insignia, resultado, ICONO,
            deCarreras, sinCita, porAgendar, aConsideracion, tablaSolicitantes,
            pantallaEntrar, pantallaClaveNueva, cambiarClave, claveNueva };
 })();

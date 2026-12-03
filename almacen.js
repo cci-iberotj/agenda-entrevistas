@@ -342,6 +342,16 @@ const Almacen = (() => {
         escribir(d);
         return s;
       },
+      async situacion(matricula, sit) {
+        const d = leer();
+        const s = d.solicitantes.find(x => x.matricula === matricula);
+        if (!s) throw new Error('No encontré esa matrícula.');
+        if (!sit || !sit.estado) delete s.situacion;
+        else s.situacion = { estado: sit.estado, resultado: sit.estado === 'entrevistado' ? (sit.resultado || 'pendiente') : '',
+          fecha: sit.estado === 'entrevistado' ? (sit.fecha || '') : '', nota: (sit.nota || '').trim(), por: 'Admisiones', cuando: new Date().toISOString() };
+        escribir(d);
+        return s;
+      },
       async agendar(matricula, fecha, hora, modalidad, telefono) {
         const d = leer();
         const s = d.solicitantes.find(x => x.matricula === matricula);
@@ -476,6 +486,9 @@ const Almacen = (() => {
          «volver» regresa esos campos a lo que decía el Excel. */
       async editarSolicitante(matricula, cambios, volver) {
         return rpc('adm_editar_solicitante', { p_token: token(), p_matricula: matricula, p_cambios: cambios || {}, p_volver: volver || [] });
+      },
+      async situacion(matricula, sit) {
+        return rpc('adm_situacion', { p_token: token(), p_matricula: matricula, p_situacion: sit || {} });
       },
       async agendar(matricula, fecha, hora, modalidad, telefono) {
         return rpc('adm_agendar', { p_token: token(), p_matricula: matricula, p_fecha: fecha, p_hora: hora,
