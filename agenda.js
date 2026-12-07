@@ -223,12 +223,25 @@ const Agenda = (() => {
     return 'pendiente';
   }
 
+  /* Otra entrevista que Admisiones le permitió (s.otra), igual que
+     admisiones._otra: la carrera, mientras no tenga una cita de esa
+     carrera hecha después del permiso. */
+  function otraCarrera(s, datos) {
+    const o = s && !s.fuera && s.otra;
+    if (!o || !o.carrera) return null;
+    const ca = datos.carreras.find(c => c.id === o.carrera && c.activa !== false);
+    if (!ca) return null;
+    const usada = datos.citas.some(c => c.matricula === s.matricula && c.carrera === ca.id && c.estado !== 'cancelada' &&
+      new Date(c.creado || 0) >= new Date(o.cuando));
+    return usada ? null : ca;
+  }
+
   return {
     SEMANA, CELDA, ESTADOS, MODALIDADES, TIPOS, DIAS,
     RESULTADOS: { admitido: 'Admitido', no_admitido: 'No admitido' },
     hoy, sumar, clave, aMin, aHora, aFecha, mayus,
     fechaLarga, fechaCorta, horaBonita, horaFin,
-    espacios, proximos, ics, ligaValida, ofreceLinea, nombreCompleto, titulo, nombreNatural, pila, saludo, permiso,
+    espacios, proximos, ics, ligaValida, ofreceLinea, nombreCompleto, titulo, nombreNatural, pila, saludo, permiso, otraCarrera,
     nombreDia: k => DIAS[CLAVES.indexOf(k)],
   };
 })();

@@ -76,7 +76,8 @@
     estado.mover = null;
     const hola = esc(Agenda.saludo(r.s.nombre));
     if (r.vigente) return mostrarListo(r.vigente, 'tuya');
-    if (r.cita && r.cita.estado === 'realizada') return mostrarListo(r.cita, 'tuya');
+    // ya se entrevistó; salvo que Admisiones le haya dado otra entrevista (r.otra)
+    if (r.cita && r.cita.estado === 'realizada' && !r.otra) return mostrarListo(r.cita, 'tuya');
     const avisos = {
       pendiente: ['Todavía no tenemos tu resultado', 'En cuanto Admisiones registre el resultado de tu examen, vuelve aquí y agenda tu entrevista.'],
       consideracion: ['Tu coordinador está revisando tu caso', 'Si decide entrevistarte, te avisamos y aquí mismo podrás escoger tu horario.'],

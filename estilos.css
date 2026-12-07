@@ -108,6 +108,8 @@ input.mayus:not(:placeholder-shown) { text-transform: uppercase; }
 .campo .falta { color: var(--peligro); font-size: 13px; display: none; }
 .campo.error .falta { display: block; }
 .fila-campos { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+/* lo marcado «hidden» se oculta aunque su clase le dé display (p. ej. .fila-campos) */
+[hidden] { display: none !important; }
 @media (max-width: 560px) { .fila-campos { grid-template-columns: 1fr; } }
 
 /* ── Piezas comunes ──────────────────────────────────────── */

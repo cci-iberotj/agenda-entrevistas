@@ -301,6 +301,23 @@ const Interno = (() => {
     const suCita = datos.citas.filter(c => c.matricula === s.matricula && c.estado !== 'cancelada')
       .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora))[0];
     const sit = s.situacion || {};
+    /* Otra entrevista con otra área (sólo Admisiones la da) */
+    const otraCa = Agenda.otraCarrera(s, datos);
+    const otraGastada = s.otra && s.otra.carrera && !otraCa && datos.carreras.find(c => c.id === s.otra.carrera);
+    const vigente = suCita && suCita.estado === 'agendada' && suCita.fecha >= hoy;
+    const puedeAgendar = (per === 'ok' || !!otraCa) && !vigente;
+    const bloqueOtra = !puedeAvisar() ? '' :
+      '<div class="tarjeta situacion-manual">' +
+      '<label class="campo"><span>Otra entrevista <em>(con otra área, aunque ya se haya entrevistado)</em></span><select name="otra">' +
+        '<option value="">No</option>' +
+        datos.carreras.filter(c => c.activa !== false && c.coordinador).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
+          .map(c => '<option value="' + c.id + '"' + (otraCa && otraCa.id === c.id ? ' selected' : '') + '>Sí, para ' + esc(c.nombre) + '</option>').join('') +
+      '</select></label>' +
+      '<p class="meta" style="margin:0">' + (otraCa
+        ? 'Puede agendarla él mismo en la página, con su matrícula y su correo, o agéndasela tú con el botón de abajo. El permiso se gasta al agendar.'
+        : otraGastada ? 'La que se le permitió para ' + esc(otraGastada.nombre) + ' ya la agendó. Si necesita una más, elige el área otra vez.'
+        : 'Al elegir un área, el prospecto puede volver a entrar a la página y agendar con su coordinador, aunque ya haya tenido entrevista.') + '</p>' +
+      '</div>';
     const v = UI.ventana(Agenda.titulo(s.nombre),
       '<p class="meta" style="margin-top:0">Matrícula ' + esc(s.matricula) + (s.ciclo ? ' · ' + esc(s.ciclo) : '') +
         (s.escuela ? ' · ' + esc(s.escuela) : '') + ' · ' +
@@ -321,7 +338,7 @@ const Interno = (() => {
         '<textarea name="sit-nota">' + esc(sit.nota || '') + '</textarea></label>' +
       (sit.estado ? '<p class="meta">Puesta por ' + esc(sit.por || '—') + (sit.cuando ? ' el ' + new Date(sit.cuando).toLocaleDateString('es-MX', { dateStyle: 'medium' }) : '') +
         '. Mientras tenga situación, el prospecto ya no puede agendar desde la página.</p>' : '') +
-      '</div>' +
+      '</div>' + bloqueOtra +
       '<label class="campo"><span>Nombre ' + nota('nombre') + '</span><input type="text" name="nombre" value="' + esc(s.nombre) + '"></label>' +
       '<div class="fila-campos">' +
       '<label class="campo"><span>Correo ' + nota('correo') + '</span><input type="email" name="correo" value="' + esc(s.correo || '') + '"></label>' +
@@ -335,9 +352,10 @@ const Interno = (() => {
       '<label class="campo"><span>Observaciones ' + nota('observaciones') + '</span><textarea name="observaciones">' + esc(s.observaciones || '') + '</textarea></label>' +
       '<p class="meta">Lo que cambies aquí se respeta aunque vuelvas a cargar el Excel de Admisiones.</p>' +
       '<div class="pie">' +
-      '<button class="btn chico" data-agendar' + (per === 'ok' && !(suCita && suCita.estado === 'agendada' && suCita.fecha >= hoy) ? ''
-        : ' disabled title="' + (suCita && suCita.estado === 'agendada' && suCita.fecha >= hoy ? 'Ya tiene una cita agendada'
-          : s.situacion && s.situacion.estado ? 'Tiene una situación puesta a mano; quítala para agendar' : 'Primero guarda un resultado que le permita agendar') + '"') + '>Agendar entrevista</button>' +
+      '<button class="btn chico" data-agendar' + (puedeAgendar ? ''
+        : ' disabled title="' + (vigente ? 'Ya tiene una cita agendada'
+          : s.situacion && s.situacion.estado ? 'Tiene una situación puesta a mano; quítala para agendar' : 'Primero guarda un resultado que le permita agendar') + '"') + '>' +
+        (otraCa ? 'Agendar otra entrevista' : 'Agendar entrevista') + '</button>' +
       '<span style="flex:1"></span><button class="btn fantasma" data-cerrar-ficha>Cerrar</button>' +
       '<button class="btn primario" data-guardar>Guardar</button></div>', { sinFoco: true });
 
@@ -366,10 +384,21 @@ const Interno = (() => {
       const a = leerSituacion(), b = s.situacion || {};
       return ['estado', 'resultado', 'fecha', 'nota'].some(k => (a[k] || '') !== (b[k] || ''));
     };
+    const selOtra = v.querySelector('[name=otra]');
+    const otraCambio = () => !!selOtra && selOtra.value !== (otraCa ? otraCa.id : '');
+    if (selOtra) selOtra.onchange = () => {
+      const b = v.querySelector('[data-agendar]');
+      if (selOtra.value && !vigente) { b.disabled = false; b.removeAttribute('title'); b.textContent = 'Agendar otra entrevista'; }
+      else if (!puedeAgendar) b.disabled = true;
+    };
     const guardar = async (volver) => {
       const cambios = volver ? {} : leerCambios();
       if (!volver && situacionCambio()) {
         try { await Almacen.situacion(s.matricula, leerSituacion()); }
+        catch (e) { UI.aviso(e.message, 'error'); return false; }
+      }
+      if (!volver && otraCambio()) {
+        try { await Almacen.otraCita(s.matricula, selOtra.value); }
         catch (e) { UI.aviso(e.message, 'error'); return false; }
       }
       if (!volver && !Object.keys(cambios).length) return true;
@@ -388,7 +417,7 @@ const Interno = (() => {
       UI.cerrarVentana(); UI.aviso('Guardado.', 'ok'); alCambiar && alCambiar();
     };
     v.querySelector('[data-agendar]').onclick = async () => {
-      if (Object.keys(leerCambios()).length) {
+      if (Object.keys(leerCambios()).length || otraCambio() || situacionCambio()) {
         if (!(await guardar())) return;
         alCambiar && alCambiar();
       }
@@ -399,15 +428,16 @@ const Interno = (() => {
   async function agendarAMano(matricula, quien, alCambiar) {
     const datos = await Almacen.cargar();
     const s = datos.solicitantes.find(x => x.matricula === matricula);
-    const car = s && datos.carreras.find(c => norm(c.nombre) === norm(s.licenciatura));
+    const otra = s && Agenda.otraCarrera(s, datos);
+    const car = otra || (s && datos.carreras.find(c => norm(c.nombre) === norm(s.licenciatura)));
     const co = car && datos.coordinadores.find(x => x.id === car.coordinador);
     if (!co) return UI.aviso('Su licenciatura no tiene coordinador asignado. Asígnalo en Coordinadores.', 'error');
-    if (Agenda.permiso(s) !== 'ok') return UI.aviso('Con su resultado actual no puede agendar. Corrígelo en su ficha.', 'error');
+    if (!otra && Agenda.permiso(s) !== 'ok') return UI.aviso('Con su resultado actual no puede agendar. Corrígelo en su ficha.', 'error');
     let mod = 'presencial', fecha = null, hora = null;
     const hay = m => Agenda.proximos(co, datos, { modalidad: m, sinAnticipacion: true, dias: 35 }).some(d => d.espacios.length);
     if (!hay('presencial') && hay('linea')) mod = 'linea';
     const sinLiga = Agenda.ligaValida(co.liga) !== 'ok';
-    const v = UI.ventana('Agendar a ' + Agenda.titulo(s.nombre),
+    const v = UI.ventana('Agendar a ' + Agenda.titulo(s.nombre) + (otra ? ' · ' + otra.nombre : ''),
       '<div class="centro" style="margin:0"><div class="selector" data-mods></div></div>' +
       '<div class="dias" data-dias style="margin-top:0"></div><div class="horas" data-horas></div>' +
       '<label class="campo"><span>Celular <em>(opcional)</em></span><input type="tel" name="telefono" value="' + esc(s.telefono || '') + '"></label>' +

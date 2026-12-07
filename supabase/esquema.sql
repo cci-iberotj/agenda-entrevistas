@@ -103,6 +103,20 @@ create or replace function admisiones._carrera_de(s jsonb) returns jsonb languag
   limit 1
 $$;
 
+-- OTRA ENTREVISTA (7-dic-2026): Admisiones le da permiso a un prospecto
+-- que ya se entrevistó para agendar otra, con el coordinador de otra
+-- área (s.otra = {carrera, por, cuando}). Vale mientras no tenga una
+-- cita de esa carrera hecha DESPUÉS del permiso: al agendarla se gasta
+-- solo, y si la cancela puede volver a agendar. Devuelve la carrera.
+create or replace function admisiones._otra(s jsonb) returns jsonb language sql stable as $$
+  select ca.d from admisiones.carreras ca
+   where ca.id = s->'otra'->>'carrera' and coalesce((ca.d->>'activa')::boolean, true)
+     and coalesce((s->>'fuera')::boolean, false) = false
+     and not exists (select 1 from admisiones.citas x
+                      where x.matricula = s->>'matricula' and x.d->>'carrera' = ca.id and x.estado <> 'cancelada'
+                        and x.creado >= (s->'otra'->>'cuando')::timestamptz)
+$$;
+
 -- Lo que el público puede ver de un coordinador (sin su correo)
 create or replace function admisiones._co_publico(d jsonb) returns jsonb language sql immutable as
 $$ select d - 'correo' $$;
@@ -205,17 +219,19 @@ $$ select jsonb_build_object('ajustes', admisiones._aj()) $$;
 
 create or replace function public.adm_identificar(p_matricula text, p_correo text) returns jsonb
 language plpgsql security definer set search_path = admisiones, public as $$
-declare s jsonb; car jsonb; vig jsonb; ult jsonb; hoy date := admisiones._hoy(); coords text[];
+declare s jsonb; car jsonb; otra jsonb; vig jsonb; ult jsonb; hoy date := admisiones._hoy(); coords text[];
 begin
   s := admisiones._prospecto(p_matricula, p_correo);
   select d into vig from admisiones.citas where matricula = s->>'matricula' and estado = 'agendada' and fecha >= hoy order by fecha, hora limit 1;
   select d into ult from admisiones.citas where matricula = s->>'matricula' and estado <> 'cancelada' order by fecha desc, hora desc limit 1;
-  car := admisiones._carrera_de(s);
+  otra := admisiones._otra(s);
+  car := coalesce(otra, admisiones._carrera_de(s));
   coords := array_remove(array[car->>'coordinador', ult->>'coordinador'], null);
   return jsonb_build_object(
     's', jsonb_build_object('matricula', s->>'matricula', 'nombre', s->>'nombre', 'licenciatura', s->>'licenciatura',
                             'correo', s->>'correo', 'resultado', s->>'resultado', 'habilitado', s->'habilitado', 'fuera', s->'fuera'),
-    'permiso', admisiones._permiso(s),
+    'permiso', case when otra is not null then 'ok' else admisiones._permiso(s) end,
+    'otra', otra is not null,
     'vigente', vig,
     'cita', coalesce(vig, ult),
     'carrera', car,
@@ -239,10 +255,11 @@ declare s jsonb; car jsonb; co jsonb; c jsonb;
 begin
   s := admisiones._prospecto(p_matricula, p_correo);
   perform pg_advisory_xact_lock(hashtext('adm:m:' || (s->>'matricula')));
-  if admisiones._permiso(s) <> 'ok' then raise exception 'SIN_PERMISO'; end if;
+  car := admisiones._otra(s);
+  if car is null and admisiones._permiso(s) <> 'ok' then raise exception 'SIN_PERMISO'; end if;
   if exists (select 1 from admisiones.citas where matricula = s->>'matricula' and estado = 'agendada' and fecha >= admisiones._hoy())
     then raise exception 'YA_TIENE'; end if;
-  car := admisiones._carrera_de(s);
+  car := coalesce(car, admisiones._carrera_de(s));
   if car is null or coalesce(car->>'coordinador', '') = '' then raise exception 'SIN_COORDINADOR'; end if;
   perform pg_advisory_xact_lock(hashtext('adm:c:' || (car->>'coordinador')));
   select d into co from admisiones.coordinadores where id = car->>'coordinador';
@@ -615,15 +632,16 @@ end $$;
 create or replace function public.adm_agendar(p_token text, p_matricula text, p_fecha date, p_hora text,
                                               p_modalidad text, p_telefono text default '') returns jsonb
 language plpgsql security definer set search_path = admisiones, public as $$
-declare s admisiones.sesiones := admisiones._sesion(p_token); x jsonb; car jsonb; co jsonb; c jsonb; per text;
+declare s admisiones.sesiones := admisiones._sesion(p_token); x jsonb; car jsonb; co jsonb; c jsonb; per text; otra jsonb;
 begin
   select d into x from admisiones.solicitantes where matricula = p_matricula;
   if x is null then raise exception 'No encontré esa matrícula.'; end if;
-  car := admisiones._carrera_de(x);
+  otra := admisiones._otra(x);
+  car := coalesce(otra, admisiones._carrera_de(x));
   if car is null or coalesce(car->>'coordinador', '') = '' then raise exception 'Su licenciatura no tiene coordinador asignado.'; end if;
   if s.rol <> 'admin' and car->>'coordinador' <> s.quien then raise exception 'Ese solicitante no es de tus licenciaturas.'; end if;
   perform pg_advisory_xact_lock(hashtext('adm:m:' || p_matricula));
-  per := admisiones._permiso(x);
+  per := case when otra is not null then 'ok' else admisiones._permiso(x) end;
   if per = 'consideracion' then raise exception 'Está «A consideración»: primero dale «Dejar agendar».'; end if;
   if per = 'fuera' then raise exception 'Ya no viene en el Excel de Admisiones.'; end if;
   if per in ('entrevistado', 'cerrado') then raise exception 'Tiene una situación puesta a mano. Quítala en su ficha para poder agendarle.'; end if;
@@ -644,6 +662,26 @@ begin
     'whatsapp', false, 'creado', now(), 'historial', '[]'::jsonb);
   return admisiones._guardar_cita(admisiones._anotar(c, 'Agendó a nombre del prospecto',
                                   case when s.rol = 'admin' then 'Admisiones' else s.nombre end));
+end $$;
+
+-- Dar (o quitar, con p_carrera vacío) el permiso de otra entrevista.
+create or replace function public.adm_otra_cita(p_token text, p_matricula text, p_carrera text) returns jsonb
+language plpgsql security definer set search_path = admisiones, public as $$
+declare s admisiones.sesiones := admisiones._admin(p_token); x jsonb; car jsonb;
+begin
+  select d into x from admisiones.solicitantes where matricula = p_matricula;
+  if x is null then raise exception 'No encontré esa matrícula.'; end if;
+  if coalesce(p_carrera, '') = '' then
+    x := x - 'otra';
+  else
+    select d into car from admisiones.carreras where id = p_carrera and coalesce((d->>'activa')::boolean, true);
+    if car is null then raise exception 'No encontré esa licenciatura.'; end if;
+    if coalesce(car->>'coordinador', '') = '' then raise exception '% no tiene coordinador asignado.', car->>'nombre'; end if;
+    if coalesce((x->>'fuera')::boolean, false) then raise exception 'Ya no viene en el Excel de Admisiones.'; end if;
+    x := x || jsonb_build_object('otra', jsonb_build_object('carrera', car->>'id', 'por', 'Admisiones', 'cuando', now()));
+  end if;
+  update admisiones.solicitantes set d = x where matricula = p_matricula;
+  return x;
 end $$;
 
 -- La fusión con el Excel la calcula el navegador (la misma que en modo local)
@@ -668,6 +706,7 @@ begin
       'habilitadoPor', coalesce(admisiones.solicitantes.d->'habilitadoPor', excluded.d->'habilitadoPor', '""'),
       'telefono', coalesce(nullif(excluded.d->>'telefono', ''), admisiones.solicitantes.d->>'telefono', ''),
       'situacion', admisiones.solicitantes.d->'situacion',
+      'otra', admisiones.solicitantes.d->'otra',
       'correo', case when coalesce(excluded.d->>'correo', '') = '' then coalesce(admisiones.solicitantes.d->'correo', '""') else excluded.d->'correo' end));
   update admisiones.config set meta = meta || p_meta where id = 1;
 end $$;

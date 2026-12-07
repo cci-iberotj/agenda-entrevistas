@@ -352,13 +352,23 @@ const Almacen = (() => {
         escribir(d);
         return s;
       },
+      async otraCita(matricula, carrera) {
+        const d = leer();
+        const s = d.solicitantes.find(x => x.matricula === matricula);
+        if (!s) throw new Error('No encontré esa matrícula.');
+        if (!carrera) delete s.otra;
+        else s.otra = { carrera, por: 'Admisiones', cuando: new Date().toISOString() };
+        escribir(d);
+        return s;
+      },
       async agendar(matricula, fecha, hora, modalidad, telefono) {
         const d = leer();
         const s = d.solicitantes.find(x => x.matricula === matricula);
         if (!s) throw new Error('No encontré esa matrícula.');
-        const car = carreraDe(d, s);
+        const otra = Agenda.otraCarrera(s, d);
+        const car = otra || carreraDe(d, s);
         if (!car || !car.coordinador) throw new Error('Su licenciatura no tiene coordinador asignado.');
-        if (Agenda.permiso(s) !== 'ok') throw new Error('Su resultado no le permite agendar todavía.');
+        if (!otra && Agenda.permiso(s) !== 'ok') throw new Error('Su resultado no le permite agendar todavía.');
         verificarEspacio(d, car.coordinador, fecha, hora, modalidad, null, true);
         const c = { id: codigo(), matricula, correo: s.correo || '', nombre: Agenda.titulo(s.nombre), telefono: telefono || s.telefono || '',
           carrera: car.id, coordinador: car.coordinador, fecha, hora, duracion: d.ajustes.duracion, modalidad,
@@ -489,6 +499,10 @@ const Almacen = (() => {
       },
       async situacion(matricula, sit) {
         return rpc('adm_situacion', { p_token: token(), p_matricula: matricula, p_situacion: sit || {} });
+      },
+      /* Permiso de otra entrevista con otra área (vacío lo quita) */
+      async otraCita(matricula, carrera) {
+        return rpc('adm_otra_cita', { p_token: token(), p_matricula: matricula, p_carrera: carrera || '' });
       },
       async agendar(matricula, fecha, hora, modalidad, telefono) {
         return rpc('adm_agendar', { p_token: token(), p_matricula: matricula, p_fecha: fecha, p_hora: hora,

@@ -143,6 +143,9 @@
     const hoy = Agenda.hoy();
     const c = datos.citas.filter(x => x.matricula === s.matricula && x.estado !== 'cancelada')
       .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora))[0];
+    // otra entrevista permitida y aún sin agendar: es lo pendiente
+    const otra = Agenda.otraCarrera(s, datos);
+    if (otra && !(c && c.estado === 'agendada' && c.fecha >= hoy)) return ['faltan', 'Puede agendar otra · ' + otra.nombre, c];
     // lo puesto a mano manda: es lo que pasó fuera de la agenda
     const m = Interno.situacionManual(s);
     if (m) return [m[0], m[1], c, m[2]];
